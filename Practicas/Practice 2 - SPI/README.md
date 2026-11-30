@@ -22,4 +22,10 @@ seen in class.
 
 - Part 3 - Application
 
+<div align="center">
+  <img width= %20 height= %20 alt="spipraxticaskaksk" src="https://github.com/user-attachments/assets/cd9f6782-bd0d-4e8b-8a72-847dec8f0430" />
+</div>
+
+[![Ver video](https://img.youtube.com/vi/nNiMiSg5hME/hqdefault.jpg)](https://youtu.be/nNiMiSg5hME)
+
 [![Ver video](https://img.youtube.com/vi/nNiMiSg5hME/hqdefault.jpg)](https://youtu.be/nNiMiSg5hME)
