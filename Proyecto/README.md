@@ -1,3 +1,4 @@
-/ Simulación de Masa Resorte Amortiguado
+#### Rodrigo Armando Reveles Picie A01641220 - Gregorio Alejandro Orozco Torres A01641967 - Omer Verduzco Velazquez A07019516
 
-//Control de admitancia/Control de impedancia
+# Simulación de Masa Resorte Amortiguado
+## Control de admitancia/Control de impedancia
