@@ -1,4 +1,4 @@
-/* Part 3 Option A: Non-Blocking Sensor Monitoring System (FRDM-KL25Z) */
+/* Part 3 Option A: Sensor Monitoring System (FRDM-KL25Z - Final Working Version) */
 
 #include <MKL25Z4.H>
 
@@ -18,7 +18,7 @@ typedef enum {
 } SystemMode;
 
 // Global State Variables
-volatile uint32_t ms_ticks = 0; // Non-blocking system timer
+volatile uint32_t ms_ticks = 0; // Non-blocking system timer (1 ms)
 SystemMode current_mode = MODE_NORMAL;
 
 uint16_t adc_val = 0;
@@ -33,7 +33,6 @@ uint8_t key_idx = 0;
 // Function Prototypes
 void SysTick_init(void);
 void GPIO_init(void);
-void SPI0_init(void);
 void ADC0_init(void);
 void max7219_write(unsigned char command, unsigned char data);
 void display_number(uint16_t number, uint8_t leading_zeros);
@@ -49,6 +48,7 @@ void SysTick_Handler(void) {
 int main(void) {
     char key = 0;
     uint32_t last_adc_time = 0;
+    uint32_t last_disp_time = 0;
     uint32_t last_btn1_time = 0;
     uint32_t last_btn2_time = 0;
     uint8_t btn1_last_state = 1;
@@ -56,15 +56,19 @@ int main(void) {
 
     SysTick_init();
     GPIO_init();
-    SPI0_init();
     ADC0_init();
 
-    // Configure MAX7219 Display
-    max7219_write(DECODE, 0x0F);    // Enable Code-B decode for digits 0-3
-    max7219_write(SCANLIMIT, 3);    // Drive 4 digits (0-3)
-    max7219_write(INTENSITY, 5);    // Set LED brightness
-    max7219_write(TEST, 0);         // Disable test mode
+    // Configure MAX7219 Display (Standard Code-B using DIG 0, DIG 5, DIG 2, DIG 3)
+    max7219_write(SHUTDOWN, 0);     // Logic reset
+    max7219_write(TEST, 0);         // Disable display test mode
+    max7219_write(DECODE, 0x3F);    // Enable Code-B decode for digits 0-5
+    max7219_write(SCANLIMIT, 5);    // Scan 6 digits (0-5) so DIG 5 (Pin 10) is active
+    max7219_write(INTENSITY, 8);    // Brightness
     max7219_write(SHUTDOWN, 1);     // Enable display output
+
+    // Blank unused digits (DIG 1 = reg 2 [damaged pin], DIG 4 = reg 5)
+    max7219_write(2, 0x0F);
+    max7219_write(5, 0x0F);
 
     // Startup requirement: Initialize Min and Max with the FIRST ADC reading
     adc_val = ADC0_read();
@@ -99,66 +103,71 @@ int main(void) {
         }
         btn2_last_state = btn2_curr;
 
-        /* 4. State Machine Execution */
-        switch (current_mode) {
-            case MODE_NORMAL:
-                display_number(adc_val, 0);
-                // OFF below threshold, RED when >= threshold
-                if (adc_val >= threshold) {
-                    set_rgb_led(1, 0, 0); // Red
-                } else {
-                    set_rgb_led(0, 0, 0); // Off
-                }
-                break;
-
-            case MODE_MIN:
-                display_number(min_val, 0);
-                set_rgb_led(0, 0, 1); // Blue LED
-                break;
-
-            case MODE_MAX:
-                display_number(max_val, 0);
-                set_rgb_led(0, 1, 0); // Green LED
-                break;
-
-            case MODE_THRESHOLD:
-                set_rgb_led(1, 1, 0); // Yellow LED (Red + Green)
-
-                key = keypad_scan_nonblocking();
-                if (key != 0) {
-                    if (key >= '0' && key <= '9') {
-                        if (key_idx < 4) {
-                            key_buf[key_idx++] = key;
-                            key_buf[key_idx] = '\0';
-                        }
-                    } else if (key == '#') {
-                        // Requirement: Commit ONLY if exactly 4 digits were entered
-                        if (key_idx == 4) {
-                            uint32_t parsed_val = 0;
-                            for (uint8_t i = 0; i < 4; i++) {
-                                parsed_val = parsed_val * 10 + (key_buf[i] - '0');
-                            }
-                            // Cap at 4095 (12-bit ADC max)
-                            threshold = (parsed_val > 4095) ? 4095 : (uint16_t)parsed_val;
-                            key_idx = 0; // Reset buffer to display confirmed threshold
-                        }
-                    } else if (key == '*') {
-                        // Cancel current input and revert to previous threshold
-                        key_idx = 0;
+        /* 4. Non-Blocking Keypad Scanning (Threshold Mode) */
+        if (current_mode == MODE_THRESHOLD) {
+            key = keypad_scan_nonblocking();
+            if (key != 0) {
+                if (key >= '0' && key <= '9') {
+                    if (key_idx < 4) {
+                        key_buf[key_idx++] = key;
+                        key_buf[key_idx] = '\0';
                     }
-                }
-
-                // Display typed digits with leading zeros while typing, or active threshold
-                if (key_idx > 0) {
-                    uint16_t temp = 0;
-                    for (uint8_t i = 0; i < key_idx; i++) {
-                        temp = temp * 10 + (key_buf[i] - '0');
+                } else if (key == '#') {
+                    // Commit ONLY if exactly 4 digits were entered
+                    if (key_idx == 4) {
+                        uint32_t parsed_val = 0;
+                        for (uint8_t i = 0; i < 4; i++) {
+                            parsed_val = parsed_val * 10 + (key_buf[i] - '0');
+                        }
+                        // Cap at 4095 (12-bit ADC max)
+                        threshold = (parsed_val > 4095) ? 4095 : (uint16_t)parsed_val;
+                        key_idx = 0; // Reset buffer to display confirmed threshold
                     }
-                    display_number(temp, 1); // Show leading zeros (e.g., 0250)
-                } else {
-                    display_number(threshold, 1); // Show 4-digit threshold (e.g., 0250)
+                } else if (key == '*') {
+                    // Cancel current input and revert to previous threshold
+                    key_idx = 0;
                 }
-                break;
+            }
+        }
+
+        /* 5. Periodic Display & RGB LED Update (every 100 ms) */
+        if ((ms_ticks - last_disp_time) >= 100) {
+            last_disp_time = ms_ticks;
+
+            switch (current_mode) {
+                case MODE_NORMAL:
+                    display_number(adc_val, 0);
+                    // OFF below threshold, RED when >= threshold
+                    if (adc_val >= threshold) {
+                        set_rgb_led(1, 0, 0); // Red
+                    } else {
+                        set_rgb_led(0, 0, 0); // Off
+                    }
+                    break;
+
+                case MODE_MIN:
+                    display_number(min_val, 0);
+                    set_rgb_led(0, 0, 1); // Blue LED
+                    break;
+
+                case MODE_MAX:
+                    display_number(max_val, 0);
+                    set_rgb_led(0, 1, 0); // Green LED
+                    break;
+
+                case MODE_THRESHOLD:
+                    set_rgb_led(1, 1, 0); // Yellow LED (Red + Green)
+                    if (key_idx > 0) {
+                        uint16_t temp = 0;
+                        for (uint8_t i = 0; i < key_idx; i++) {
+                            temp = temp * 10 + (key_buf[i] - '0');
+                        }
+                        display_number(temp, 1); // Show leading zeros while typing
+                    } else {
+                        display_number(threshold, 1); // Show 4-digit active threshold
+                    }
+                    break;
+            }
         }
     }
 }
@@ -179,12 +188,12 @@ void GPIO_init(void) {
                   SIM_SCGC5_PORTC_MASK | SIM_SCGC5_PORTD_MASK |
                   SIM_SCGC5_PORTE_MASK;
 
-    /* Push Buttons (PTA1, PTA2 as Inputs with Internal Pull-Ups) */
+    /* Push Buttons (PTA1, PTA2 with Internal Pull-Ups) */
     PORTA->PCR[1] = PORT_PCR_MUX(1) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
     PORTA->PCR[2] = PORT_PCR_MUX(1) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
     PTA->PDDR &= ~((1 << 1) | (1 << 2));
 
-    /* Keypad Rows (PTC0-PTC3 Outputs, driven HIGH initially) */
+    /* Keypad Rows (PTC0-PTC3 Outputs, HIGH) */
     for (int i = 0; i < 4; i++) {
         PORTC->PCR[i] = PORT_PCR_MUX(1);
     }
@@ -207,25 +216,16 @@ void GPIO_init(void) {
     PTD->PDDR |= (1 << 1);
     PTD->PSOR = (1 << 1); // Active LOW -> High = Off
 
+    /* MAX7219 Bit-Banged SPI Pins: PTD0 (CS), PTD2 (DIN), PTD3 (CLK) */
+    PORTD->PCR[0] = PORT_PCR_MUX(1);
+    PORTD->PCR[2] = PORT_PCR_MUX(1);
+    PORTD->PCR[3] = PORT_PCR_MUX(1);
+    PTD->PDDR |= (1 << 0) | (1 << 2) | (1 << 3);
+    PTD->PSOR = (1 << 0);            // CS Idle HIGH
+    PTD->PCOR = (1 << 2) | (1 << 3); // DIN & CLK Idle LOW
+
     /* Analog Input Pin (PTE20 - ADC0_SE0) */
     PORTE->PCR[20] = PORT_PCR_MUX(0);
-}
-
-void SPI0_init(void) {
-    SIM->SCGC5 |= SIM_SCGC5_PORTD_MASK | SIM_SCGC5_PORTE_MASK;
-    SIM->SCGC4 |= SIM_SCGC4_SPI0_MASK;
-
-    PORTD->PCR[0] = PORT_PCR_MUX(1); // CS Pin (PTD0)
-    PTD->PDDR |= (1 << 0);
-    PTD->PSOR = (1 << 0);
-
-    // Using PTE2 (SCK) and PTE1 (MOSI) to keep PTD1 free for the Blue RGB LED
-    PORTE->PCR[2] = PORT_PCR_MUX(2); // SPI0_SCK
-    PORTE->PCR[1] = PORT_PCR_MUX(2); // SPI0_MOSI
-
-    SPI0->C1 = 0x00;
-    SPI0->BR = 0x22;
-    SPI0->C1 = SPI_C1_SPE_MASK | SPI_C1_MSTR_MASK;
 }
 
 void ADC0_init(void) {
@@ -238,11 +238,11 @@ void ADC0_init(void) {
     ADC0->SC3 = 0;
 }
 
-/* --- Non-Blocking Keypad, ADC & Display Drivers --- */
+/* --- Drivers --- */
 
 uint16_t ADC0_read(void) {
     ADC0->SC1[0] = 0; // Channel 0 (PTE20)
-    while (!(ADC0->SC1[0] & ADC_SC1_COCO_MASK)); // Conversion takes ~2 microseconds (non-blocking)
+    while (!(ADC0->SC1[0] & ADC_SC1_COCO_MASK));
     return ADC0->R[0];
 }
 
@@ -260,9 +260,9 @@ char keypad_scan_nonblocking(void) {
     char detected_key = 0;
 
     for (uint8_t r = 0; r < 4; r++) {
-        PTC->PSOR = 0x0F;        // All rows HIGH
-        PTC->PCOR = (1 << r);    // Drive current row LOW
-        for (volatile int d = 0; d < 20; d++) __NOP(); // Brief settling (~1 us)
+        PTC->PSOR = 0x0F;
+        PTC->PCOR = (1 << r);
+        for (volatile int d = 0; d < 20; d++) __NOP();
 
         uint32_t cols = (PTC->PDIR >> 4) & 0x0F;
         if (cols != 0x0F) {
@@ -276,9 +276,8 @@ char keypad_scan_nonblocking(void) {
         if (detected_key != 0) break;
     }
 
-    PTC->PSOR = 0x0F; // Reset all rows HIGH
+    PTC->PSOR = 0x0F;
 
-    // Non-blocking debounce and edge detection
     if (detected_key != last_key) {
         if ((ms_ticks - last_debounce_time) > 30) {
             last_debounce_time = ms_ticks;
@@ -298,38 +297,48 @@ void set_rgb_led(uint8_t red, uint8_t green, uint8_t blue) {
     if (blue)  PTD->PCOR = (1 << 1);  else PTD->PSOR = (1 << 1);
 }
 
+static void spi_delay(void) {
+    for (volatile int i = 0; i < 20; i++) __NOP();
+}
+
 void max7219_write(unsigned char command, unsigned char data) {
-    (void)SPI0->D;
-    PTD->PCOR = (1 << 0); // CS Low
+    uint16_t packet = ((uint16_t)command << 8) | data;
 
-    while (!(SPI0->S & 0x20));
-    SPI0->D = command;
-    while (!(SPI0->S & 0x80));
-    (void)SPI0->D;
+    PTD->PCOR = (1 << 0);
+    spi_delay();
 
-    while (!(SPI0->S & 0x20));
-    SPI0->D = data;
-    while (!(SPI0->S & 0x80));
-    (void)SPI0->D;
+    for (int8_t bit = 15; bit >= 0; bit--) {
+        PTD->PCOR = (1 << 3);
+        if (packet & (1 << bit)) {
+            PTD->PSOR = (1 << 2);
+        } else {
+            PTD->PCOR = (1 << 2);
+        }
+        spi_delay();
+        PTD->PSOR = (1 << 3);
+        spi_delay();
+    }
 
-    PTD->PSOR = (1 << 0); // CS High
+    PTD->PCOR = (1 << 3);
+    PTD->PSOR = (1 << 0);
+    spi_delay();
 }
 
 void display_number(uint16_t number, uint8_t leading_zeros) {
     if (number > 9999) number = 9999;
 
-    uint8_t d1 = number % 10;
-    uint8_t d2 = (number / 10) % 10;
-    uint8_t d3 = (number / 100) % 10;
-    uint8_t d4 = (number / 1000) % 10;
+    uint8_t d1 = number % 10;          // Units     -> DIG 0 (Reg 1, Pin 2)
+    uint8_t d2 = (number / 10) % 10;   // Tens      -> DIG 5 (Reg 6, Pin 10)
+    uint8_t d3 = (number / 100) % 10;  // Hundreds  -> DIG 2 (Reg 3, Pin 6)
+    uint8_t d4 = (number / 1000) % 10; // Thousands -> DIG 3 (Reg 4, Pin 7)
 
     max7219_write(1, d1);
     if (leading_zeros) {
-        max7219_write(2, d2);
+        max7219_write(6, d2);
         max7219_write(3, d3);
         max7219_write(4, d4);
     } else {
-        max7219_write(2, (number >= 10)   ? d2 : 0x0F);
+        max7219_write(6, (number >= 10)   ? d2 : 0x0F);
         max7219_write(3, (number >= 100)  ? d3 : 0x0F);
         max7219_write(4, (number >= 1000) ? d4 : 0x0F);
     }
