@@ -30,7 +30,7 @@
 
 [![Ver video](https://img.youtube.com/vi/ZtWIiJfFbHQ/hqdefault.jpg)](https://youtu.be/ZtWIiJfFbHQ)
 
-## Extra Challenge 1 — I²C LCD Interface (+10)
+## Extra Challenge 4 — Additional I²C Sensor (+5)
 
 [![Ver video](https://img.youtube.com/vi/ZtWIiJfFbHQ/hqdefault.jpg)](https://youtu.be/ZtWIiJfFbHQ)
 
