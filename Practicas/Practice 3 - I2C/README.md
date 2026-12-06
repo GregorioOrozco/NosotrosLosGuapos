@@ -5,8 +5,8 @@
 ## Step 1 — RTC: Date and Time
 
 <p align="center">
-  <a href="https://youtube.com/shorts/XgeNQ0uVHLo" target="_blank">
-    <img src="https://img.youtube.com/vi/XgeNQ0uVHLo/hqdefault.jpg" alt="Ver video de la demostración" width="50%" />
+  <a href="https://youtube.com/hvtO5RMIvUY" target="_blank">
+    <img src="https://img.youtube.com/vi/hvtO5RMIvUY/hqdefault.jpg" alt="Ver video de la demostración" width="50%" />
   </a>
 </p>
 
