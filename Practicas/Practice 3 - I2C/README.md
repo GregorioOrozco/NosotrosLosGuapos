@@ -4,11 +4,7 @@
 
 ## Step 1 — RTC: Date and Time
 
-<p align="center">
-  <a href="https://youtube.com/hvtO5RMIvUY" target="_blank">
-    <img src="https://img.youtube.com/vi/hvtO5RMIvUY/hqdefault.jpg" alt="Ver video de la demostración" width="50%" />
-  </a>
-</p>
+[![Ver video](https://img.youtube.com/vi/hvtO5RMIvUY/hqdefault.jpg)](https://youtu.be/hvtO5RMIvUY)
 
 ## Step 2 — SPI Display with MAX7219
 
