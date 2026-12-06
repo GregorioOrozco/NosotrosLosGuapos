@@ -26,6 +26,14 @@
 
 [![Ver video](https://img.youtube.com/vi/ZtWIiJfFbHQ/hqdefault.jpg)](https://youtu.be/ZtWIiJfFbHQ)
 
+## Extra Challenge 1 — I²C LCD Interface (+10)
+
+[![Ver video](https://img.youtube.com/vi/ZtWIiJfFbHQ/hqdefault.jpg)](https://youtu.be/ZtWIiJfFbHQ)
+
+## Extra Challenge 1 — I²C LCD Interface (+10)
+
+[![Ver video](https://img.youtube.com/vi/ZtWIiJfFbHQ/hqdefault.jpg)](https://youtu.be/ZtWIiJfFbHQ)
+
 # Demonstration
 The complete system must be demonstrated to the instructor.
 The demonstration must show:
