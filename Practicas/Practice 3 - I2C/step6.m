@@ -1,9 +1,8 @@
-#include "MKL25Z4.h"
+/* Step 6: Complete Monitoring Station (FRDM-KL25Z Bare-Metal - Hardware Adapted) */
+
+#include <MKL25Z4.H>
 #include <stdio.h>
 #include <stdlib.h>
-#include "board.h"
-#include "pin_mux.h"
-#include "fsl_device_registers.h"
 
 // ==========================================
 // PINES Y DEFINICIONES
@@ -16,7 +15,7 @@
 #define D7 (1 << 5) // PTC5
 
 #define DS3231_ADDR 0x68
-#define BME280_ADDR 0x76 // SDO en GND
+#define BME280_ADDR 0x76 // SDO en GND, CSB en 3.3V
 
 volatile uint8_t alarm_triggered = 0;
 uint8_t alarm_enabled = 0;   // Estado de la alarma (ON/OFF)
@@ -24,44 +23,58 @@ uint8_t alarm_hour = 0;      // Hora de alarma guardada
 uint8_t alarm_min  = 0;      // Minuto de alarma guardado
 
 void delay_ms(volatile uint32_t t) {
-    for(; t > 0; t--) {
-        for(volatile int i = 0; i < 7000; i++);
+    for (; t > 0; t--) {
+        for (volatile int i = 0; i < 3500; i++) __NOP();
     }
 }
 
 // ==========================================
-// FUNCIONES DEL LCD
+// FUNCIONES DEL LCD (PUERTO C)
 // ==========================================
 void LCD_Pulse(void) {
-    GPIOC->PSOR = EN; for(volatile int i=0; i<100; i++);
-    GPIOC->PCOR = EN; for(volatile int i=0; i<100; i++);
+    PTC->PSOR = EN;
+    for (volatile int i = 0; i < 150; i++) __NOP();
+    PTC->PCOR = EN;
+    for (volatile int i = 0; i < 150; i++) __NOP();
 }
 
 void LCD_Write4Bits(uint8_t nibble) {
-    GPIOC->PCOR = D4 | D5 | D6 | D7;
-    if (nibble & 0x01) GPIOC->PSOR = D4;
-    if (nibble & 0x02) GPIOC->PSOR = D5;
-    if (nibble & 0x04) GPIOC->PSOR = D6;
-    if (nibble & 0x08) GPIOC->PSOR = D7;
+    PTC->PCOR = D4 | D5 | D6 | D7;
+    if (nibble & 0x01) PTC->PSOR = D4;
+    if (nibble & 0x02) PTC->PSOR = D5;
+    if (nibble & 0x04) PTC->PSOR = D6;
+    if (nibble & 0x08) PTC->PSOR = D7;
     LCD_Pulse();
 }
 
 void LCD_Send(uint8_t value, uint8_t mode) {
-    if (mode) GPIOC->PSOR = RS; else GPIOC->PCOR = RS;
+    if (mode) PTC->PSOR = RS;
+    else      PTC->PCOR = RS;
+
     LCD_Write4Bits(value >> 4);
     LCD_Write4Bits(value & 0x0F);
-    delay_ms(1);
+    delay_ms(2);
 }
 
 void LCD_Init(void) {
+    SIM->SCGC5 |= SIM_SCGC5_PORTC_MASK;
+    for (int i = 0; i <= 5; i++) {
+        PORTC->PCR[i] = PORT_PCR_MUX(1);
+    }
+    PTC->PDDR |= (RS | EN | D4 | D5 | D6 | D7);
+    PTC->PCOR = (RS | EN | D4 | D5 | D6 | D7);
+
     delay_ms(50);
-    GPIOC->PCOR = RS | EN;
     LCD_Write4Bits(0x03); delay_ms(5);
     LCD_Write4Bits(0x03); delay_ms(1);
     LCD_Write4Bits(0x03); delay_ms(1);
     LCD_Write4Bits(0x02); delay_ms(1);
-    LCD_Send(0x28, 0); LCD_Send(0x0C, 0); LCD_Send(0x01, 0);
-    delay_ms(5); LCD_Send(0x06, 0);
+
+    LCD_Send(0x28, 0);
+    LCD_Send(0x0C, 0);
+    LCD_Send(0x01, 0);
+    delay_ms(5);
+    LCD_Send(0x06, 0);
 }
 
 void LCD_Print(const char *str) {
@@ -70,71 +83,106 @@ void LCD_Print(const char *str) {
 
 void LCD_Command(uint8_t cmd) {
     LCD_Send(cmd, 0);
-    if (cmd == 0x01 || cmd == 0x02) delay_ms(2); // Clear/Home requieren >1.5 ms
+    if (cmd == 0x01 || cmd == 0x02) delay_ms(2);
 }
 
 // ==========================================
-// NÚCLEO I2C
+// NÚCLEO I2C1 COMPARTIDO (PTE0 = SDA, PTE1 = SCL)
 // ==========================================
 void I2C1_Init(void) {
     SIM->SCGC5 |= SIM_SCGC5_PORTE_MASK;
     SIM->SCGC4 |= SIM_SCGC4_I2C1_MASK;
+
+    // 9 pulsos de reloj manuales en SCL para liberar SDA si quedó retenido
+    PORTE->PCR[0] = PORT_PCR_MUX(1) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
+    PORTE->PCR[1] = PORT_PCR_MUX(1) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
+    PTE->PDDR &= ~(1 << 0);
+    PTE->PDDR |= (1 << 1);
+
+    for (int i = 0; i < 9; i++) {
+        PTE->PCOR = (1 << 1);
+        for (volatile int d = 0; d < 100; d++) __NOP();
+        PTE->PSOR = (1 << 1);
+        for (volatile int d = 0; d < 100; d++) __NOP();
+    }
+
+    I2C1->C1 = 0;
+    I2C1->S = I2C_S_IICIF_MASK | I2C_S_ARBL_MASK;
     PORTE->PCR[0] = PORT_PCR_MUX(6) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
     PORTE->PCR[1] = PORT_PCR_MUX(6) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
+
     I2C1->F = 0x14;
     I2C1->C1 = I2C_C1_IICEN_MASK;
 }
 
-void I2C_Wait(void) {
+uint8_t I2C_Wait(void) {
     uint32_t timeout = 0;
-    while(((I2C1->S & I2C_S_IICIF_MASK) == 0) && (timeout < 50000)) timeout++;
-    I2C1->S |= I2C_S_IICIF_MASK;
+    while (((I2C1->S & I2C_S_IICIF_MASK) == 0) && (timeout < 30000)) {
+        timeout++;
+    }
+    if (timeout >= 30000) {
+        I2C1_Init();
+        return 0;
+    }
+    I2C1->S = I2C_S_IICIF_MASK;
+    return 1;
 }
 
-// Espera a que el bus quede libre tras un STOP
 static void I2C_WaitIdle(void) {
     uint32_t timeout = 0;
-    while((I2C1->S & I2C_S_BUSY_MASK) && (timeout < 50000)) timeout++;
+    while ((I2C1->S & I2C_S_BUSY_MASK) && (timeout < 30000)) timeout++;
 }
 
 void I2C_Start(void) {
-    I2C1->S |= I2C_S_IICIF_MASK;                      // Limpia bandera vieja
+    if (I2C1->S & I2C_S_BUSY_MASK) I2C1_Init();
+    I2C1->S = I2C_S_IICIF_MASK;
     I2C1->C1 |= I2C_C1_TX_MASK | I2C_C1_MST_MASK;
 }
 
 void I2C_Stop(void) {
-    I2C1->C1 &= ~(I2C_C1_MST_MASK | I2C_C1_TX_MASK);
-    I2C_WaitIdle();                                   // Evita START sobre bus ocupado
+    I2C1->C1 &= ~(I2C_C1_MST_MASK | I2C_C1_TX_MASK | I2C_C1_TXAK_MASK);
+    I2C_WaitIdle();
 }
 
-void I2C_WriteByte(uint8_t data) { I2C1->D = data; I2C_Wait(); }
-
-void I2C_WriteReg(uint8_t dev_addr, uint8_t reg, uint8_t val) {
-    I2C_Start();
-    I2C_WriteByte((dev_addr << 1) | 0);
-    I2C_WriteByte(reg);
-    I2C_WriteByte(val);
-    I2C_Stop();
+uint8_t I2C_WriteByte(uint8_t data) {
+    I2C1->D = data;
+    if (!I2C_Wait()) return 0;
+    if (I2C1->S & I2C_S_RXAK_MASK) return 0;
+    return 1;
 }
 
-uint8_t I2C_ReadReg(uint8_t dev_addr, uint8_t reg) {
+uint8_t I2C_WriteReg(uint8_t dev_addr, uint8_t reg, uint8_t val) {
     I2C_Start();
-    I2C_WriteByte((dev_addr << 1) | 0);
-    I2C_WriteByte(reg);
+    if (!I2C_WriteByte((dev_addr << 1) | 0)) { I2C_Stop(); return 0; }
+    if (!I2C_WriteByte(reg))                 { I2C_Stop(); return 0; }
+    if (!I2C_WriteByte(val))                 { I2C_Stop(); return 0; }
     I2C_Stop();
+    return 1;
+}
 
-    for(volatile int i = 0; i < 200; i++);
-
+uint8_t I2C_ReadBurst(uint8_t dev_addr, uint8_t reg, uint8_t *data, uint8_t len) {
     I2C_Start();
-    I2C_WriteByte((dev_addr << 1) | 1);
+    if (!I2C_WriteByte((dev_addr << 1) | 0)) { I2C_Stop(); return 0; }
+    if (!I2C_WriteByte(reg))                 { I2C_Stop(); return 0; }
+
+    I2C1->C1 |= I2C_C1_RSTA_MASK;
+    if (!I2C_WriteByte((dev_addr << 1) | 1)) { I2C_Stop(); return 0; }
+
     I2C1->C1 &= ~I2C_C1_TX_MASK;
-    I2C1->C1 |= I2C_C1_TXAK_MASK; // NACK (un solo byte)
 
-    uint8_t dummy = I2C1->D; (void)dummy;
-    I2C_Wait();
+    if (len == 1) I2C1->C1 |= I2C_C1_TXAK_MASK;
+    else          I2C1->C1 &= ~I2C_C1_TXAK_MASK;
 
-    I2C_Stop();
-    return I2C1->D;
+    uint8_t dummy = I2C1->D;
+    (void)dummy;
+
+    for (uint8_t i = 0; i < len; i++) {
+        if (!I2C_Wait()) return 0;
+        if (i == len - 2) I2C1->C1 |= I2C_C1_TXAK_MASK;
+        if (i == len - 1) I2C_Stop();
+        data[i] = I2C1->D;
+    }
+    return 1;
 }
 
 uint8_t bcdToDec(uint8_t val) { return ((val >> 4) * 10) + (val & 0x0F); }
@@ -144,39 +192,24 @@ uint8_t decToBcd(uint8_t val) { return ((val / 10) << 4) | (val % 10); }
 // FUNCIONES DS3231 (RTC)
 // ==========================================
 void DS3231_ReadDateTime(uint8_t *hour, uint8_t *min, uint8_t *sec, uint8_t *day, uint8_t *month, uint8_t *year) {
-    I2C_Start();
-    I2C_WriteByte((DS3231_ADDR << 1) | 0);
-    I2C_WriteByte(0x00);
-    I2C_Stop();
-
-    for(volatile int i = 0; i < 200; i++);
-
-    I2C_Start();
-    I2C_WriteByte((DS3231_ADDR << 1) | 1);
-    I2C1->C1 &= ~I2C_C1_TX_MASK;
-    I2C1->C1 &= ~I2C_C1_TXAK_MASK; // ACK en lecturas múltiples
-
-    uint8_t dummy = I2C1->D; (void)dummy; I2C_Wait();
-    *sec   = bcdToDec(I2C1->D & 0x7F); I2C_Wait();
-    *min   = bcdToDec(I2C1->D & 0x7F); I2C_Wait();
-    *hour  = bcdToDec(I2C1->D & 0x3F); I2C_Wait();
-    dummy  = I2C1->D; I2C_Wait();      // Día de la semana (omitido)
-    *day   = bcdToDec(I2C1->D & 0x3F); I2C_Wait();
-
-    I2C1->C1 |= I2C_C1_TXAK_MASK;      // NACK en el último byte
-    *month = bcdToDec(I2C1->D & 0x1F); I2C_Wait();
-
-    I2C_Stop();
-    *year  = bcdToDec(I2C1->D);
+    uint8_t data[7];
+    if (I2C_ReadBurst(DS3231_ADDR, 0x00, data, 7)) {
+        *sec   = bcdToDec(data[0] & 0x7F);
+        *min   = bcdToDec(data[1] & 0x7F);
+        *hour  = bcdToDec(data[2] & 0x3F);
+        *day   = bcdToDec(data[4] & 0x3F);
+        *month = bcdToDec(data[5] & 0x1F);
+        *year  = bcdToDec(data[6]);
+    }
 }
 
 void DS3231_SetTime(uint8_t hour, uint8_t min) {
     I2C_Start();
     I2C_WriteByte((DS3231_ADDR << 1) | 0);
     I2C_WriteByte(0x00);
-    I2C_WriteByte(0x00);               // Segundos = 0
+    I2C_WriteByte(0x00);
     I2C_WriteByte(decToBcd(min));
-    I2C_WriteByte(decToBcd(hour));     // Formato 24 h (bit 6 = 0)
+    I2C_WriteByte(decToBcd(hour));
     I2C_Stop();
     delay_ms(10);
 }
@@ -192,108 +225,140 @@ void DS3231_SetDate(uint8_t day, uint8_t month, uint8_t year) {
     delay_ms(10);
 }
 
-// Alarma 1: coincide hora + minuto + segundo (A1M1..A1M3 = 0, A1M4 = 1) -> diaria
 void DS3231_SetAlarm(uint8_t hour, uint8_t min, uint8_t enabled) {
-    I2C_WriteReg(DS3231_ADDR, 0x0E, 0x04);   // 1) INTCN=1, A1IE=0 (deshabilita mientras se programa)
-    delay_ms(10);
+    I2C_WriteReg(DS3231_ADDR, 0x0E, 0x04); // INTCN=1, A1IE=0
+    delay_ms(5);
 
     I2C_Start();
     I2C_WriteByte((DS3231_ADDR << 1) | 0);
     I2C_WriteByte(0x07);
-    I2C_WriteByte(0x00);                     // Segundos
-    I2C_WriteByte(decToBcd(min));            // Minutos
-    I2C_WriteByte(decToBcd(hour));           // Horas
-    I2C_WriteByte(0x80);                     // A1M4 = 1 (ignora día)
+    I2C_WriteByte(0x00);
+    I2C_WriteByte(decToBcd(min));
+    I2C_WriteByte(decToBcd(hour));
+    I2C_WriteByte(0x80); // A1M4 = 1 (coincidencia diaria H:M:S)
     I2C_Stop();
-    delay_ms(10);
+    delay_ms(5);
 
-    I2C_WriteReg(DS3231_ADDR, 0x0F, 0x00);   // 2) Limpia A1F ANTES de habilitar
-    delay_ms(10);
+    I2C_WriteReg(DS3231_ADDR, 0x0F, 0x00); // Limpia bandera A1F
+    delay_ms(5);
 
-    if (enabled) I2C_WriteReg(DS3231_ADDR, 0x0E, 0x05); // 3) INTCN=1, A1IE=1
-    delay_ms(10);
+    if (enabled) I2C_WriteReg(DS3231_ADDR, 0x0E, 0x05); // INTCN=1, A1IE=1
+    delay_ms(5);
 
-    PORTD->ISFR = (1 << 4);                  // Limpia posible flanco espurio
+    PORTD->ISFR = (1 << 4);
     alarm_triggered = 0;
 }
 
 // ==========================================
-// FUNCIONES BME280 (TEMPERATURA)
+// FUNCIONES BME280 / BMP280 (TEMPERATURA)
 // ==========================================
-uint16_t bme_dig_T1;
-int16_t bme_dig_T2, bme_dig_T3;
+uint16_t bme_dig_T1 = 0;
+int16_t bme_dig_T2 = 0, bme_dig_T3 = 0;
+uint8_t sensor_ok = 0;
 
 void BME280_Init(void) {
     delay_ms(50);
-    bme_dig_T1 = (uint16_t)((I2C_ReadReg(BME280_ADDR, 0x89) << 8) | I2C_ReadReg(BME280_ADDR, 0x88));
-    bme_dig_T2 = (int16_t)((I2C_ReadReg(BME280_ADDR, 0x8B) << 8) | I2C_ReadReg(BME280_ADDR, 0x8A));
-    bme_dig_T3 = (int16_t)((I2C_ReadReg(BME280_ADDR, 0x8D) << 8) | I2C_ReadReg(BME280_ADDR, 0x8C));
+    uint8_t chip_id = 0;
+    if (!I2C_ReadBurst(BME280_ADDR, 0xD0, &chip_id, 1)) {
+        sensor_ok = 0;
+        return;
+    }
 
-    I2C_WriteReg(BME280_ADDR, 0xF2, 0x01);
+    uint8_t calib[6];
+    if (!I2C_ReadBurst(BME280_ADDR, 0x88, calib, 6)) {
+        sensor_ok = 0;
+        return;
+    }
+
+    bme_dig_T1 = (uint16_t)(((uint16_t)calib[1] << 8) | calib[0]);
+    bme_dig_T2 = (int16_t)(((uint16_t)calib[3] << 8) | calib[2]);
+    bme_dig_T3 = (int16_t)(((uint16_t)calib[5] << 8) | calib[4]);
+
+    if (chip_id == 0x60) {
+        I2C_WriteReg(BME280_ADDR, 0xF2, 0x01); // BME280 humedad
+    }
     I2C_WriteReg(BME280_ADDR, 0xF5, 0x00);
     I2C_WriteReg(BME280_ADDR, 0xF4, 0x27); // Normal mode, T x1, P x1
+    sensor_ok = 1;
     delay_ms(50);
 }
 
-// Devuelve la temperatura en décimas de grado (245 = 24.5 C). Retorna 1 si la lectura es válida.
 uint8_t BME280_ReadTemp(int16_t *temp_x10) {
-    uint32_t msb  = I2C_ReadReg(BME280_ADDR, 0xFA);
-    uint32_t lsb  = I2C_ReadReg(BME280_ADDR, 0xFB);
-    uint32_t xlsb = I2C_ReadReg(BME280_ADDR, 0xFC);
+    if (!sensor_ok) return 0;
 
-    int32_t adc_T = (int32_t)((msb << 12) | (lsb << 4) | (xlsb >> 4));
+    uint8_t data[3];
+    if (!I2C_ReadBurst(BME280_ADDR, 0xFA, data, 3)) return 0;
+
+    int32_t adc_T = ((int32_t)data[0] << 12) | ((int32_t)data[1] << 4) | ((int32_t)data[2] >> 4);
     if (adc_T == 0x80000 || adc_T == 0) return 0;
 
     int32_t var1 = ((((adc_T >> 3) - ((int32_t)bme_dig_T1 << 1))) * ((int32_t)bme_dig_T2)) >> 11;
     int32_t var2 = (((((adc_T >> 4) - ((int32_t)bme_dig_T1)) * ((adc_T >> 4) - ((int32_t)bme_dig_T1))) >> 12) * ((int32_t)bme_dig_T3)) >> 14;
     int32_t t_fine = var1 + var2;
-    int32_t T = (t_fine * 5 + 128) >> 8;   // centésimas de grado
+    int32_t T = (t_fine * 5 + 128) >> 8;
 
     *temp_x10 = (int16_t)(T / 10);
     return 1;
 }
 
 // ==========================================
-// FUNCIONES SPI0 (MAX7219 DISPLAY)
+// FUNCIONES SPI POR SOFTWARE (MAX7219)
+// Pines actuales: PTD0 (CS), PTD2 (DIN), PTD3 (CLK)
+// Mapeo protoboard: DIG3 (Izq), DIG2, DIG5 (Pin 10), DIG0 (Der)
 // ==========================================
-void SPI0_Init(void) {
+void MAX7219_GPIO_Init(void) {
     SIM->SCGC5 |= SIM_SCGC5_PORTD_MASK;
-    SIM->SCGC4 |= SIM_SCGC4_SPI0_MASK;
-    PORTD->PCR[0] = PORT_PCR_MUX(1) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK; // CS por GPIO
-    GPIOD->PDDR |= (1 << 0); GPIOD->PSOR = (1 << 0);
-    PORTD->PCR[1] = PORT_PCR_MUX(2) | PORT_PCR_PE_MASK; // SCK
-    PORTD->PCR[2] = PORT_PCR_MUX(2) | PORT_PCR_PE_MASK; // MOSI
-    SPI0->C1 = SPI_C1_MSTR_MASK | SPI_C1_SPE_MASK;
-    SPI0->BR = SPI_BR_SPPR(3) | SPI_BR_SPR(5);
+
+    PORTD->PCR[0] = PORT_PCR_MUX(1);
+    PORTD->PCR[2] = PORT_PCR_MUX(1);
+    PORTD->PCR[3] = PORT_PCR_MUX(1);
+    PTD->PDDR |= (1 << 0) | (1 << 2) | (1 << 3);
+    PTD->PSOR = (1 << 0);
+    PTD->PCOR = (1 << 2) | (1 << 3);
+}
+
+static void spi_delay(void) {
+    for (volatile int i = 0; i < 20; i++) __NOP();
 }
 
 void MAX7219_Write(uint8_t addr, uint8_t data) {
-    GPIOD->PCOR = (1 << 0);
-    for(volatile int i=0; i<20; i++);
-    while(!(SPI0->S & SPI_S_SPTEF_MASK)); SPI0->D = addr;
-    while(!(SPI0->S & SPI_S_SPRF_MASK)); (void)SPI0->D;
-    while(!(SPI0->S & SPI_S_SPTEF_MASK)); SPI0->D = data;
-    while(!(SPI0->S & SPI_S_SPRF_MASK)); (void)SPI0->D;
-    for(volatile int i=0; i<50; i++);
-    GPIOD->PSOR = (1 << 0);
-    for(volatile int i=0; i<50; i++);
+    uint16_t packet = ((uint16_t)addr << 8) | data;
+
+    PTD->PCOR = (1 << 0);
+    spi_delay();
+
+    for (int8_t bit = 15; bit >= 0; bit--) {
+        PTD->PCOR = (1 << 3);
+        if (packet & (1 << bit)) PTD->PSOR = (1 << 2);
+        else                     PTD->PCOR = (1 << 2);
+        spi_delay();
+        PTD->PSOR = (1 << 3);
+        spi_delay();
+    }
+
+    PTD->PCOR = (1 << 3);
+    PTD->PSOR = (1 << 0);
+    spi_delay();
 }
 
 void MAX7219_Init(void) {
-    MAX7219_Write(0x0F, 0x00); delay_ms(10);
-    MAX7219_Write(0x09, 0x0F); // Decode BCD (Code B) dígitos 0-3
-    MAX7219_Write(0x0B, 0x03); // 4 dígitos
-    MAX7219_Write(0x0A, 0x04); // Brillo
-    MAX7219_Write(0x0C, 0x01); // Normal operation
-    for(int i = 1; i <= 4; i++) MAX7219_Write(i, 0x0F); // Blanco
-    delay_ms(10);
+    MAX7219_Write(0x0C, 0x00); // Reinicio lógico
+    MAX7219_Write(0x0F, 0x00); // Apagar Display Test
+    MAX7219_Write(0x09, 0x3F); // Decode Code-B en dígitos 0 al 5
+    MAX7219_Write(0x0B, 0x05); // Scan Limit: 6 dígitos (0-5) para activar DIG 5 (Pin 10)
+    MAX7219_Write(0x0A, 0x08); // Brillo medio-alto
+    MAX7219_Write(0x0C, 0x01); // Encender display
+
+    // Apagar dígitos no usados (DIG 1 = reg 2 [dañado], DIG 4 = reg 5)
+    MAX7219_Write(2, 0x0F);
+    MAX7219_Write(5, 0x0F);
 }
 
 void MAX7219_DisplayTime(uint8_t hour, uint8_t min) {
-    MAX7219_Write(1, (hour / 10) % 10);
-    MAX7219_Write(2, (hour % 10) | 0x80); // Punto decimal como separador ":"
-    MAX7219_Write(3, (min / 10) % 10);
-    MAX7219_Write(4, min % 10);
+    MAX7219_Write(4, (hour / 10) % 10);         // DIG 3 (Izquierda)
+    MAX7219_Write(3, (hour % 10) | 0x80);       // DIG 2 (Centro-Izq + punto decimal)
+    MAX7219_Write(6, (min / 10) % 10);          // DIG 5 (Pin 10 -> Centro-Der)
+    MAX7219_Write(1, min % 10);                 // DIG 0 (Derecha)
 }
 
 // ==========================================
@@ -310,46 +375,46 @@ void Keypad_Init(void) {
     SIM->SCGC5 |= SIM_SCGC5_PORTB_MASK;
     for (int i = 0; i <= 3; i++) {
         PORTB->PCR[i] = PORT_PCR_MUX(1);
-        GPIOB->PDDR |= (1 << i); GPIOB->PSOR = (1 << i);
+        PTB->PDDR |= (1 << i);
+        PTB->PSOR = (1 << i);
     }
     for (int i = 8; i <= 11; i++) {
         PORTB->PCR[i] = PORT_PCR_MUX(1) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
-        GPIOB->PDDR &= ~(1 << i);
+        PTB->PDDR &= ~(1 << i);
     }
 }
 
 char Keypad_Scan(void) {
     for (int row = 0; row < 4; row++) {
-        GPIOB->PCOR = (1 << row);
+        PTB->PCOR = (1 << row);
         delay_ms(2);
         for (int col = 0; col < 4; col++) {
-            if (!(GPIOB->PDIR & (1 << (col + 8)))) {
-                delay_ms(10);                                   // Antirrebote
-                while (!(GPIOB->PDIR & (1 << (col + 8))));      // Espera a soltar
+            if (!(PTB->PDIR & (1 << (col + 8)))) {
                 delay_ms(10);
-                GPIOB->PSOR = (1 << row);
+                while (!(PTB->PDIR & (1 << (col + 8))));
+                delay_ms(10);
+                PTB->PSOR = (1 << row);
                 return keymap[row][col];
             }
         }
-        GPIOB->PSOR = (1 << row);
+        PTB->PSOR = (1 << row);
     }
     return 0;
 }
 
 // ==========================================
-// HARDWARE DE ALARMA (BUZZER, LED, INTERRUPCIÓN DEL DS3231)
+// HARDWARE DE ALARMA (BUZZER PTE2, LED PTE3, INT PTD4)
 // ==========================================
 void GPIO_Alarm_Init(void) {
     SIM->SCGC5 |= SIM_SCGC5_PORTE_MASK | SIM_SCGC5_PORTD_MASK;
     PORTE->PCR[2] = PORT_PCR_MUX(1); // Buzzer
     PORTE->PCR[3] = PORT_PCR_MUX(1); // LED
-    GPIOE->PDDR |= (1 << 2) | (1 << 3);
-    GPIOE->PCOR = (1 << 2) | (1 << 3);
+    PTE->PDDR |= (1 << 2) | (1 << 3);
+    PTE->PCOR = (1 << 2) | (1 << 3);
 
-    // PTD4 = INT/SQW del DS3231 (activo en bajo) -> interrupción por flanco de bajada
     PORTD->PCR[4] = PORT_PCR_MUX(1) | PORT_PCR_IRQC(0x0A) | PORT_PCR_PE_MASK | PORT_PCR_PS_MASK;
-    GPIOD->PDDR &= ~(1 << 4);
-    PORTD->ISFR = (1 << 4);          // Limpia bandera pendiente
+    PTD->PDDR &= ~(1 << 4);
+    PORTD->ISFR = (1 << 4);
     NVIC_ClearPendingIRQ(PORTD_IRQn);
     NVIC_EnableIRQ(PORTD_IRQn);
 }
@@ -378,10 +443,10 @@ char input_time[5] = "____";
 char input_date[7] = "______";
 uint8_t input_index = 0;
 
-static uint8_t two_digits(const char *s) { return (uint8_t)((s[0]-'0')*10 + (s[1]-'0')); }
+static uint8_t two_digits(const char *s) { return (uint8_t)((s[0] - '0') * 10 + (s[1] - '0')); }
 
 static uint8_t days_in_month(uint8_t m, uint8_t y) {
-    static const uint8_t d[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    static const uint8_t d[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     if (m == 2 && (y % 4) == 0) return 29;
     return d[m - 1];
 }
@@ -435,26 +500,20 @@ void Draw_Config_Screen(void) {
 // PROGRAMA PRINCIPAL
 // ==========================================
 int main(void) {
-    BOARD_InitBootPins();
-    BOARD_InitBootClocks();
     delay_ms(100);
-
-    SIM->SCGC5 |= SIM_SCGC5_PORTC_MASK;
-    for(int i = 0; i <= 5; i++) PORTC->PCR[i] = PORT_PCR_MUX(1);
-    GPIOC->PDDR |= (RS | EN | D4 | D5 | D6 | D7);
 
     LCD_Init();
     I2C1_Init();
-    SPI0_Init();
+    MAX7219_GPIO_Init();
     MAX7219_Init();
     Keypad_Init();
     GPIO_Alarm_Init();
     BME280_Init();
 
     LCD_Command(0x80);
-    LCD_Print("Monitoring Stn");
+    LCD_Print("Monitoring Stn  ");
     LCD_Command(0xC0);
-    LCD_Print("A:T B:D C:Al D:En");   // Ayuda de teclas
+    LCD_Print("A:T B:D C:Al D:En");
     delay_ms(1500);
     LCD_Command(0x01);
 
@@ -467,44 +526,42 @@ int main(void) {
     // Alarma deshabilitada al arrancar
     DS3231_SetAlarm(0, 0, 0);
 
-    while(1) {
+    while (1) {
         char key = Keypad_Scan();
 
         // --- Detección de alarma (interrupción del DS3231) ---
         if (alarm_triggered && current_mode != MODE_ALARM_RINGING) {
             current_mode = MODE_ALARM_RINGING;
             LCD_Command(0x01);
-            LCD_Command(0x80); LCD_Print("*** ALARM ***");
-            LCD_Command(0xC0); LCD_Print("Press # to stop");
-            GPIOE->PSOR = (1 << 2) | (1 << 3); // Buzzer + LED ON
+            LCD_Command(0x80); LCD_Print("*** ALARM ***   ");
+            LCD_Command(0xC0); LCD_Print("Press # to stop ");
+            PTE->PSOR = (1 << 2) | (1 << 3); // Buzzer + LED ON
         }
 
-        switch(current_mode) {
-            // ----------------------------------------------------------------
+        switch (current_mode) {
             case MODE_ALARM_RINGING:
                 if (key == '#') {
                     alarm_triggered = 0;
                     I2C_WriteReg(DS3231_ADDR, 0x0F, 0x00); // Limpia A1F -> INT vuelve a alto
                     PORTD->ISFR = (1 << 4);
-                    GPIOE->PCOR = (1 << 2) | (1 << 3);     // Buzzer + LED OFF
+                    PTE->PCOR = (1 << 2) | (1 << 3);     // Buzzer + LED OFF
                     Go_Normal(&last_sec);
                 }
                 break;
 
-            // ----------------------------------------------------------------
             case MODE_NORMAL:
                 DS3231_ReadDateTime(&hour, &min, &sec, &day, &month, &year);
 
                 if (sec != last_sec) {
                     last_sec = sec;
-                    BME280_ReadTemp(&temp_x10);   // Si falla, conserva el último valor
+                    BME280_ReadTemp(&temp_x10);
 
-                    // Fila 1: Fecha y hora  "09/09/26 09:41"
+                    // Fila 1: Fecha y hora "09/09/26 09:41  "
                     LCD_Command(0x80);
                     snprintf(buffer, sizeof(buffer), "%02d/%02d/%02d %02d:%02d  ", day, month, year, hour, min);
                     LCD_Print(buffer);
 
-                    // Fila 2: Temperatura y alarma  "T:24.6C Alm:ON "
+                    // Fila 2: Temperatura y alarma "T:24.6C Alm:ON  "
                     int16_t t = temp_x10;
                     snprintf(tbuf, sizeof(tbuf), "%s%d.%d", (t < 0) ? "-" : "", abs(t) / 10, abs(t) % 10);
                     LCD_Command(0xC0);
@@ -526,14 +583,12 @@ int main(void) {
                     current_mode = MODE_CONFIG_ALARM; input_index = 0;
                     sprintf(input_time, "____"); Draw_Config_Screen();
                 } else if (key == 'D') {
-                    // Habilitar / deshabilitar alarma con la hora ya guardada
                     alarm_enabled = !alarm_enabled;
                     DS3231_SetAlarm(alarm_hour, alarm_min, alarm_enabled);
                     last_sec = 255;
                 }
                 break;
 
-            // ----------------------------------------------------------------
             case MODE_CONFIG_TIME:
                 if (key >= '0' && key <= '9' && input_index < 4) {
                     input_time[input_index++] = key; Draw_Config_Screen();
@@ -555,7 +610,6 @@ int main(void) {
                 }
                 break;
 
-            // ----------------------------------------------------------------
             case MODE_CONFIG_DATE:
                 if (key >= '0' && key <= '9' && input_index < 6) {
                     input_date[input_index++] = key; Draw_Config_Screen();
@@ -578,7 +632,6 @@ int main(void) {
                 }
                 break;
 
-            // ----------------------------------------------------------------
             case MODE_CONFIG_ALARM:
                 if (key >= '0' && key <= '9' && input_index < 4) {
                     input_time[input_index++] = key; Draw_Config_Screen();
@@ -600,7 +653,6 @@ int main(void) {
                 }
                 break;
 
-            // ----------------------------------------------------------------
             case MODE_CONFIG_ALARM_EN:
                 if (key == '1' || key == '0') {
                     alarm_enabled = (key == '1') ? 1 : 0;
