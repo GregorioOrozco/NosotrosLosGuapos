@@ -28,11 +28,11 @@
 
 ## Extra Challenge 2 — Additional Environmental
 
-[![Ver video](https://img.youtube.com/vi/ZtWIiJfFbHQ/hqdefault.jpg)](https://youtu.be/ZtWIiJfFbHQ)
+[![Ver video](https://img.youtube.com/vi/nPEdNm4w0EY/hqdefault.jpg)](https://youtu.be/nPEdNm4w0EY)
 
 ## Extra Challenge 4 — Additional I²C Sensor (+5)
 
-[![Ver video](https://img.youtube.com/vi/ZtWIiJfFbHQ/hqdefault.jpg)](https://youtu.be/ZtWIiJfFbHQ)
+[![Ver video](https://img.youtube.com/vi/bRXBzGGCM6U/hqdefault.jpg)](https://youtu.be/bRXBzGGCM6U)
 
 # Demonstration
 The complete system must be demonstrated to the instructor.
